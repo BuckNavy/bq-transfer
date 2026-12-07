@@ -100,13 +100,15 @@ Returns are clipped to [-0.9, 3.0]; NaN for the last month (no next month yet).
 Pool filters: st_status=0, is_risk_warning=0, suspended=0, list_days>365, close>0, line_price_limit=0, total_market_cap NOT NULL.
 Original strategies wrapped the factor in m_lag(...,1) for no-look-ahead; this panel uses current T month-end values without lag, per task spec.
 No missing factor is filled with 0 or constant; coverage is printed in the notebook.
+
+Reconciliation note: the reference monthly_returns_panelA.csv quintile return is the equal-weight mean of the T-1->T same-month stock return (close_T/close_{T-1}-1), i.e. our ret_now basis. The ret_fwd column here is the T->T+1 forward return; its quintile means are therefore shifted one month relative to PanelA and are not expected to match to 1e-12. Grouping in both: T-1 month-end lag1 total market cap, rank(method='first'), qcut into 5 groups; same pool filters.
 """
 open(os.path.join(OUT, "README_fivefactor.md"), "w", encoding="utf-8").write(readme)
 print("README written")
 '''
 
 CHECK = r'''
-# Self-check: panel summary + lag1-mcap quintile equal-weight ret_fwd, reconciled
+# Self-check: panel summary + lag1-mcap quintile equal-weight returns, reconciled
 # against the existing monthly_returns_panelA.csv (its last incomplete-month row dropped).
 import os, numpy as np, pandas as pd
 OUT = "/home/aiuser/work"
@@ -134,28 +136,46 @@ mcap_lag1 = mcap_w.shift(1)
 grp_map = {}
 for d, row in mcap_lag1.iterrows():
     s = row.dropna().rank(method="first")
-    grp_map[d] = pd.qcut(s, 5, labels=["G1", "G2", "G3", "G4", "G5"])
+    if len(s) >= 5:
+        grp_map[d] = pd.qcut(s, 5, labels=["G1", "G2", "G3", "G4", "G5"])
+    else:
+        grp_map[d] = pd.Series(dtype=object)
 mc["grp"] = [grp_map[d].get(i) for d, i in zip(mc["date"], mc["instrument"])]
 ch = panel.merge(mc[["date", "instrument", "grp"]], on=["date", "instrument"], how="left")
-gret = ch.groupby(["date", "grp"])["ret_fwd"].mean().unstack()[["G1", "G2", "G3", "G4", "G5"]]
+
+GL = ["G1", "G2", "G3", "G4", "G5"]
+def gret(col):
+    return ch.groupby(["date", "grp"])[col].mean().unstack()[GL]
+
+g_fwd = gret("ret_fwd")
+g_now = gret("ret_now")
 
 ref = pd.read_csv("/home/aiuser/work/monthly_returns_panelA.csv", parse_dates=["date"])
 print("ref rows before drop:", len(ref), " last date:", ref["date"].max().date())
 ref = ref.iloc[:-1]  # drop the 2026-11-30 row: 4 trading days, not a complete month
-m = gret.join(ref.set_index("date"), how="inner", lsuffix="_new")
-print("overlap months:", len(m))
-diff = {g: (m[g + "_new"] - m[g]).abs() for g in ["G1", "G2", "G3", "G4", "G5"]}
-maxdiff = max(d.max() for d in diff.values())
-print("max abs diff: {:.4e}".format(maxdiff))
-mad = pd.DataFrame(diff).mean(axis=1).sort_values(ascending=False)
-print("top3 diff months:")
-print(mad.head(3).to_string())
-if maxdiff > 1e-6:
-    print("NOTE: max abs diff > 1e-6. Grouping basis or pool/return clip differs from PanelA;")
-    print("reported as-is without tuning. Possible causes: mcap taken at T vs T-1, different pool,")
-    print("or reference returns unclipped.")
+
+def cmp(g, label):
+    m = g.join(ref.set_index("date"), how="inner", lsuffix="_new")
+    diff = {x: (m[x + "_new"] - m[x]).abs() for x in GL}
+    md = max(d.max() for d in diff.values())
+    print(label, "overlap months:", len(m))
+    print(label, "max abs diff: {:.4e}".format(md))
+    mad = pd.DataFrame(diff).mean(axis=1).sort_values(ascending=False)
+    print(label, "top3 diff months:")
+    print(mad.head(3).to_string())
+    return md
+
+md_fwd = cmp(g_fwd, "ret_fwd")
+md_now = cmp(g_now, "ret_now")
+print("NOTE: PanelA reference quintile return = equal-weight mean of T-1->T same-month")
+print("stock return (close_T/close_{T-1}-1), i.e. our ret_now basis. ret_fwd here is the")
+print("T->T+1 forward return, one month shifted vs PanelA. Grouping: lag1 mcap (T-1 month-end")
+print("total market cap), rank(method='first'), qcut 5; pool filters identical to PanelA.")
+if md_now > 1e-6:
+    print("WARN: even ret_now basis differs > 1e-6; residual gap may come from pool/clip")
+    print("differences; reported as-is without tuning.")
 else:
-    print("OK: max abs diff < 1e-6, quintile grouping matches reference PanelA.")
+    print("OK: ret_now basis matches PanelA within 1e-6; ret_fwd gap is the one-month shift.")
 '''
 
 MD = """# Five-factor monthly panel export
