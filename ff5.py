@@ -28,6 +28,7 @@ SQL = (
 )
 df = dai.query(SQL, filters={"date": [START, END]}).df()
 df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+df = df[df["date"] <= "2026-10-30"].reset_index(drop=True)
 
 OUT = "/home/aiuser/work/ff5_panel.csv.gz"
 df.to_csv(OUT, index=False, encoding="utf-8-sig", float_format="%.6f", compression="gzip")
